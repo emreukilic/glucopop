@@ -237,9 +237,11 @@ def test_the_curve_window(ctl):
     ctl._on_reading(a, Reading(120, "Flat", NOW - 60))
     ctl._on_past(a, account_key(ctl.cfg.people[0]), [(NOW - 600, 100), (NOW - 900, 90)])
     ctl._on_past(a, "another account", [(NOW - 1200, 300)])
+    ctl.cfg["detail_hours"] = 24
     ctl.open_details()
     assert [v for _, v in ctl.detail.points] == [90, 100, 120]
     assert not ctl.detail.grab().isNull()
+    assert ctl.detail.focusWidget() is ctl.detail.group.checkedButton()
     ctl._on_hours(12)
     assert ctl.cfg["detail_hours"] == 12
     ctl.set_active(b)

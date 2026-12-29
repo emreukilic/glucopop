@@ -152,6 +152,7 @@ class GlucoPopApp:
             for pid in [k for k in d if k not in live]:
                 d.pop(pid, None)
         self.history.sync(self.cfg.people)
+        self.history.save(force=True)         # a removed person's readings go now, not later
 
     def quit(self) -> None:
         self._stop_pollers()

@@ -201,7 +201,6 @@ class DetailWindow(QWidget):
             seg.addWidget(b, 1)
         start = self.group.button(int(cfg.get("detail_hours", 3))) or self.group.button(3)
         start.setChecked(True)
-        start.setFocus()
         self.group.idClicked.connect(self._range)
 
         self.stats: dict[str, tuple[QLabel, QLabel]] = {}
@@ -225,6 +224,7 @@ class DetailWindow(QWidget):
         lay.addWidget(self.bar)
         lay.addWidget(self.chart, 1)
         lay.addWidget(self.strip)
+        start.setFocus()            # only now is the button part of this window
         self._tick = QTimer(self)
         self._tick.timeout.connect(self._draw)
         self._tick.start(30_000)
