@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any
 
 MMOL_TO_MGDL = 18.0
+
+# One past reading: (unix seconds, mg/dL)
+Point = tuple[float, float]
 
 # Normalised trend names (Nightscout vocabulary)
 TRENDS = (
@@ -45,6 +49,8 @@ class Reading:
     source: str = ""
     person: str = ""              # whose data (follower setups)
     extra: dict[str, Any] = field(default_factory=dict)
+    # 'high' | 'low' when the sensor went past what it can measure; the value is held at that edge
+    clipped: str = ""
 
     @property
     def mmol(self) -> float:
@@ -66,7 +72,8 @@ class Reading:
         return round(self.mgdl) if unit == "mg/dL" else self.mmol
 
     def value_text(self, unit: str) -> str:
-        return f"{int(round(self.mgdl))}" if unit == "mg/dL" else f"{self.mmol:.1f}"
+        text = f"{int(round(self.mgdl))}" if unit == "mg/dL" else f"{self.mmol:.1f}"
+        return {"high": ">", "low": "<"}.get(self.clipped, "") + text
 
 
 @dataclass
@@ -100,7 +107,32 @@ class Source:
         """Return the most recent reading. Reconnect transparently if needed."""
         raise NotImplementedError
 
+    def history(self, hours: float) -> list[Point]:
+        """The readings of the last `hours`, oldest first. Empty where the service keeps none."""
+        return []
+
     # helpers -----------------------------------------------------------
+    @staticmethod
+    def pick(people: list, want: Any, shown: str | None):
+        """Which of the followed people this entry is about; each is (id, name, ...).
+
+        A guess could put the wrong person's glucose under this name, so with several people and
+        nothing that settles it the choice goes back to the person, in settings.
+        """
+        want = str(want or "").strip().lower()
+        if want:
+            hit = next((p for p in people if str(p[0]).lower() == want or p[1].lower() == want), None)
+            if hit or len(people) == 1:
+                return hit or people[0]
+        elif len(people) == 1 or not shown:
+            return people[0]
+        else:
+            # nothing chosen: stay with whom it has been showing, however the list is ordered
+            hit = next((p for p in people if p[0] == shown), None)
+            if hit:
+                return hit
+        raise SourceError("follow_pick:" + ", ".join(p[1] for p in people))
+
     def describe(self) -> str:
         return self.name
 
@@ -120,3 +152,25 @@ class Source:
         if unit_hint == "mg/dL":
             return float(value)
         raise SourceError("bad_response", "glucose unit not reported; refusing to guess")
+
+
+def clean_history(points, hours: float, now: float | None = None) -> list[Point]:
+    """Past readings as the curve can use them: plausible, inside the window, one a minute, in order."""
+    now = time.time() if now is None else now
+    seen: set[int] = set()
+    out: list[Point] = []
+    for t, v in points:
+        try:
+            t, v = float(t), float(v)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(t) and math.isfinite(v)) or not 10 < v < 1000:
+            continue
+        if not now - hours * 3600 <= t <= now + 300:
+            continue
+        minute = round(t / 60)
+        if minute in seen:
+            continue
+        seen.add(minute)
+        out.append((t, v))
+    return sorted(out)

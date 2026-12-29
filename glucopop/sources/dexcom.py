@@ -13,9 +13,13 @@ from typing import Any
 
 import requests
 
-from .base import AuthError, Field, Reading, Source, SourceError
+from .base import AuthError, Field, Point, Reading, Source, SourceError
 
+# The id Share expects from the app signing in: one for the American and the international servers,
+# another for Japan's.
 APPLICATION_ID = "d89443d2-327c-4a6f-89e5-496bbb0317db"
+APPLICATION_IDS = {"jp": "d8665ade-9673-4e27-9ff6-92db4ce13d13"}
+NO_ID = "00000000-0000-0000-0000-000000000000"
 BASES = {
     "ous": "https://shareous1.dexcom.com/ShareWebServices/Services/",
     "us": "https://share2.dexcom.com/ShareWebServices/Services/",
@@ -46,6 +50,7 @@ class DexcomShare(Source):
     def __init__(self, cfg: dict[str, Any]):
         super().__init__(cfg)
         self.base = BASES.get(cfg.get("region", "ous"), BASES["ous"])
+        self.app_id = APPLICATION_IDS.get(cfg.get("region", "ous"), APPLICATION_ID)
         self.session = requests.Session()
         self.session.headers.update({
             "Accept-Encoding": "application/json",
@@ -68,8 +73,11 @@ class DexcomShare(Source):
             msg = err.get("Message", r.text[:200])
             if code in ("SessionIdNotFound", "SessionNotValid"):
                 raise _SessionExpired(msg)
-            if code in ("AccountPasswordInvalid", "SSO_AuthenticateAccountNotFound",
-                        "SSO_AuthenticatePasswordInvalid", "AccountNotFound", "InvalidArgument"):
+            # A refused password, as opposed to an account that is not there. On some accounts Share
+            # refuses the right password until it has been changed once, so this has its own message.
+            if code in ("AccountPasswordInvalid", "SSO_AuthenticatePasswordInvalid"):
+                raise AuthError("dexcom_password")
+            if code in ("SSO_AuthenticateAccountNotFound", "AccountNotFound", "InvalidArgument"):
                 raise AuthError(msg or code)
             if code == "SSO_AuthenticateMaxAttemptsExceeed":
                 raise AuthError("Too many failed attempts – wait 10 minutes")
@@ -85,31 +93,40 @@ class DexcomShare(Source):
         pwd = self.cfg["password"]
         if not user or not pwd:
             raise AuthError("Missing credentials")
-        payload = {"accountName": user, "password": pwd, "applicationId": APPLICATION_ID}
-        self.account_id = self._post("General/AuthenticatePublisherAccount", payload)
-        if not self.account_id or self.account_id == "00000000-0000-0000-0000-000000000000":
+        payload = {"accountName": user, "password": pwd, "applicationId": self.app_id}
+        self.account_id = _id_from(self._post("General/AuthenticatePublisherAccount", payload), "accountId")
+        if not self.account_id or self.account_id == NO_ID:
             raise AuthError("Account not found")
-        self.session_id = self._post(
+        self.session_id = _id_from(self._post(
             "General/LoginPublisherAccountById",
-            {"accountId": self.account_id, "password": pwd, "applicationId": APPLICATION_ID},
-        )
-        if not self.session_id or self.session_id == "00000000-0000-0000-0000-000000000000":
+            {"accountId": self.account_id, "password": pwd, "applicationId": self.app_id},
+        ), "sessionId")
+        if not self.session_id or self.session_id == NO_ID:
+            self.session_id = None
             raise AuthError("Login failed")
 
-    def _read(self) -> list[dict]:
+    def _read(self, count: int = 2) -> list[dict]:
         return self._post(
             "Publisher/ReadPublisherLatestGlucoseValues",
-            params={"sessionId": self.session_id, "minutes": 1440, "maxCount": 2},
+            params={"sessionId": self.session_id, "minutes": 1440, "maxCount": count},
         )
 
-    def latest(self) -> Reading:
+    def _rows(self, count: int = 2) -> list[dict]:
         if not self.session_id:
             self.connect()
         try:
-            rows = self._read()
+            return self._read(count)
         except _SessionExpired:
             self.connect()
-            rows = self._read()
+            return self._read(count)
+
+    def history(self, hours: float) -> list[Point]:
+        """Share already returns a series; the live reading just asks for two of them."""
+        rows = self._rows(min(288, int(hours * 12) + 12))
+        return [(_parse_wt(r.get("WT") or r.get("ST") or r.get("DT")), r.get("Value")) for r in rows]
+
+    def latest(self) -> Reading:
+        rows = self._rows()
         if not rows:
             raise SourceError("no_data")
         row = rows[0]
@@ -127,6 +144,22 @@ class DexcomShare(Source):
 
 class _SessionExpired(SourceError):
     pass
+
+
+def _id_from(v: Any, key: str) -> str | None:
+    """The id in an answer that comes either bare or wrapped.
+
+    Older accounts get a bare UUID back; newer ones, of the G7 and ONE+ era, get
+    {"accountId": "<uuid>"}. Taken as it came, the wrapped one was sent on where an id belongs and
+    Share refused it, so newer accounts could not sign in at all.
+    """
+    if isinstance(v, str):
+        return v.strip() or None
+    if isinstance(v, dict):
+        for k, inner in v.items():
+            if k.lower() == key.lower() and isinstance(inner, str) and inner.strip():
+                return inner.strip()
+    return None
 
 
 def _parse_wt(s: str | None) -> float:

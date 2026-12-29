@@ -1,0 +1,20 @@
+GlucoPop Wizard ve Hero çizimleri
+© 2026 Emre Kılıç. Tüm hakları saklıdır.
+
+Bu klasördeki çizimler (damla karakteri, kostümleri ve sahneler) deponun kökündeki MIT lisansına
+dahil DEĞİLDİR. Yalnızca GlucoPop'un değiştirilmemiş bir kopyasıyla birlikte dağıtılabilirler.
+Başka bir uygulamada, üründe, logoda ya da yayında kullanmak, değiştirmek veya ayrı olarak
+dağıtmak için yazılı izin gerekir.
+
+------------------------------------------------------------------------------------------------
+
+GlucoPop Wizard and Hero drawings
+© 2026 Emre Kılıç. All rights reserved.
+
+The drawings in this folder (the drop character, its costumes and the scenes) are NOT covered by
+the MIT licence in the root of this repository. They may be distributed only together with an
+unmodified copy of GlucoPop. Using them in another app, product, logo or publication, changing
+them, or distributing them on their own needs written permission.
+
+A modified version of GlucoPop must leave this folder out; the app runs without it, with the
+plain appearance.

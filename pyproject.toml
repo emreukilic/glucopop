@@ -1,9 +1,9 @@
 [project]
 name = "glucopop"
-version = "0.3.0"
+version = "1.0.0"
 description = "Free, open-source always-on-top CGM glucose widget for Windows"
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "MIT (code); the drawings in glucopop/art are not covered, see their LICENSE.txt"}
 authors = [{name = "Emre Kılıç", email = "emrek134@gmail.com"}]
 requires-python = ">=3.10"
 dependencies = ["PySide6>=6.6", "requests>=2.31", "keyring>=24.0"]
@@ -18,3 +18,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["glucopop*"]
+
+[tool.setuptools.package-data]
+glucopop = ["art/*", "ui/icons/*"]

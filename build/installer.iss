@@ -5,7 +5,7 @@
 
 #define AppName "GlucoPop"
 #ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "1.0.0"
 #endif
 #define AppPublisher "Emre Kılıç · TypeHealthy"
 #define AppURL "https://github.com/emreukilic/glucopop"
@@ -40,12 +40,18 @@ LicenseFile=..\LICENSE
 [Languages]
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [CustomMessages]
 turkish.Autostart=Windows ile birlikte başlat
 english.Autostart=Start with Windows
+german.Autostart=Mit Windows starten
+spanish.Autostart=Iniciar con Windows
 turkish.Launch=GlucoPop'u şimdi başlat
 english.Launch=Launch GlucoPop now
+german.Launch=GlucoPop jetzt starten
+spanish.Launch=Abrir GlucoPop ahora
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"

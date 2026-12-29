@@ -14,7 +14,7 @@ from typing import Any
 
 import requests
 
-from .base import AuthError, Field, Reading, Source, SourceError
+from .base import AuthError, Field, Point, Reading, Source, SourceError
 
 DEFAULT_BASE = "https://api.libreview.io"
 LLU_VERSION = "4.16.0"
@@ -49,6 +49,7 @@ class LibreLinkUp(Source):
         self.account_id_hash: str | None = None
         self.patient_id: str | None = cfg.get("patient") or None
         self.person = ""
+        self._seen_patient: str | None = None    # whose reading was last shown, for the curve
 
     # ------------------------------------------------------------------ http
     def _headers(self) -> dict:
@@ -113,22 +114,13 @@ class LibreLinkUp(Source):
             conns = self._connections()
         if not conns:
             raise SourceError("libre_no_connection")
-        conn = None
-        if self.patient_id:
-            for c in conns:
-                full = f"{c.get('firstName','')} {c.get('lastName','')}".strip().lower()
-                if c.get("patientId") == self.patient_id or full == self.patient_id.lower():
-                    conn = c
-                    break
-            if conn is None:
-                names = ", ".join(f"{c.get('firstName','')} {c.get('lastName','')}".strip() for c in conns)
-                raise SourceError(f"patient not found; available: {names}")
-        else:
-            conn = conns[0]
+        conn = self.pick([(c.get("patientId"), f"{c.get('firstName','')} {c.get('lastName','')}".strip(), c)
+                          for c in conns], self.patient_id, self._seen_patient)[2]
         gm = conn.get("glucoseMeasurement") or {}
         if not gm or gm.get("ValueInMgPerDl") is None:
             raise SourceError("no_data")
         self.person = f"{conn.get('firstName','')} {conn.get('lastName','')}".strip()
+        self._seen_patient = conn.get("patientId") or self._seen_patient
         ts = _parse_ts(gm.get("FactoryTimestamp"), utc=True) or _parse_ts(gm.get("Timestamp"), utc=False)
         return Reading(
             mgdl=float(gm["ValueInMgPerDl"]),
@@ -139,6 +131,22 @@ class LibreLinkUp(Source):
             extra={"is_high": gm.get("isHigh"), "is_low": gm.get("isLow"),
                    "sensor": (conn.get("sensor") or {}).get("sn")},
         )
+
+    def history(self, hours: float) -> list[Point]:
+        """The curve the official app draws, behind the connection's graph endpoint."""
+        if not self._seen_patient:
+            self.latest()                         # learns which connection to ask about
+        if not self._seen_patient:
+            return []
+        path = f"/llu/connections/{self._seen_patient}/graph"
+        try:
+            body = self._request("GET", path)
+        except _SessionExpired:
+            self.connect()
+            body = self._request("GET", path)
+        rows = (body.get("data") or {}).get("graphData") or []
+        return [(_parse_ts(r.get("FactoryTimestamp"), utc=True) or _parse_ts(r.get("Timestamp"), utc=False),
+                 r.get("ValueInMgPerDl", r.get("Value"))) for r in rows]
 
 
 class _SessionExpired(SourceError):

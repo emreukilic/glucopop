@@ -8,7 +8,7 @@ VSVersionInfo(
       StringStruct('FileDescription', 'GlucoPop - CGM glucose widget'),
       StringStruct('FileVersion', '@VERSION@'),
       StringStruct('InternalName', 'GlucoPop'),
-      StringStruct('LegalCopyright', '© 2026 Emre Kılıç · MIT License'),
+      StringStruct('LegalCopyright', '© 2026 Emre Kılıç'),
       StringStruct('OriginalFilename', 'GlucoPop.exe'),
       StringStruct('ProductName', 'GlucoPop'),
       StringStruct('ProductVersion', '@VERSION@')])]),

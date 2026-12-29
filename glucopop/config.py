@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "GlucoPop"
-VERSION = "0.3.0"
+VERSION = "1.0.0"
 BUNDLE_ID = "com.typehealthy.glucopop"   # macOS bundle and LaunchAgent label
 REPO = "emreukilic/glucopop"
 AUTHOR = "Emre Kılıç"
@@ -44,9 +44,20 @@ DEFAULTS: dict[str, Any] = {
     "notify": True,
     "sound": True,
     "repeat_minutes": 15,
+    "rapid": True,          # alerts for a fast rise or fall
+    "night": False,         # separate low/high while it is night
+    "night_start": 23 * 60, # minutes from midnight
+    "night_end": 7 * 60,
+    "night_low": 80,
+    "night_high": 200,
+    "snooze_until": 0,
     "opacity": 0.92,
     "size": "medium",
-    "theme": "dark",
+    "theme": "dark",        # dark | light | system
+    "costume": "",          # "" | wizard | hero
+    "scene": "potion",      # wizard's: potion | stars | tower
+    "show_curve": True,
+    "detail_hours": 3,
     "show_delta": True,
     "show_others": True,
     "always_on_top": True,
@@ -69,6 +80,7 @@ def config_dir() -> Path:
 
 
 CONFIG_PATH = config_dir() / "config.json"
+HISTORY_PATH = CONFIG_PATH.with_name("history.json")
 
 
 # --------------------------------------------------------------------------- secrets

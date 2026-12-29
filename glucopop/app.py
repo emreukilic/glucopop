@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import sys
+import time
 import webbrowser
 
 from PySide6.QtCore import QLockFile, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QMenu, QMessageBox, QSystemTrayIcon,
-                               QVBoxLayout)
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import i18n, sources
-from .config import MAX_PEOPLE, REPO, VERSION, Config
+from .alerts import snoozed
+from .config import HISTORY_PATH, MAX_PEOPLE, REPO, VERSION, Config
 from .core import AlertEngine, Poller
+from .history import History, account_key
 from .i18n import age_text, tr
 from .sources import Reading
-from .ui.forms import PeopleBox, PersonDialog, SettingsForm
+from .ui.detail import DetailWindow
+from .ui.forms import PersonDialog, SettingsDialog
 from .ui.widget import STATE_COLORS, GlucoseWidget
 from .ui.wizard import SetupWizard
 from .updater import Update, UpdateCheck, UpdateInstall
@@ -30,25 +33,13 @@ def make_icon(text: str, color: QColor) -> QIcon:
     p.setPen(Qt.PenStyle.NoPen)
     p.drawRoundedRect(2, 2, 60, 60, 16, 16)
     p.setPen(QColor("white"))
-    size = 30 if len(text) <= 2 else 24 if len(text) == 3 else 18
-    p.setFont(QFont("Segoe UI", size, QFont.Weight.Bold))
+    size = 30 if len(text) <= 2 else 24 if len(text) == 3 else 19 if len(text) == 4 else 15
+    f = QFont("Segoe UI", weight=QFont.Weight.Bold)
+    f.setPixelSize(round(size * 1.33))
+    p.setFont(f)
     p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, text)
     p.end()
     return QIcon(pm)
-
-
-class SettingsDialog(QDialog):
-    def __init__(self, cfg: Config, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(tr("m_settings").rstrip("…"))
-        self.people = PeopleBox(cfg, self)
-        self.form = SettingsForm(cfg, show_language=True)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
-        lay = QVBoxLayout(self)
-        lay.addWidget(self.people)
-        lay.addWidget(self.form)
-        lay.addWidget(bb)
 
 
 class GlucoPopApp:
@@ -58,9 +49,13 @@ class GlucoPopApp:
         i18n.set_language(self.cfg["language"])
         self.widget: GlucoseWidget | None = None
         self.pollers: dict[str, Poller] = {}
+        self._ending: list[Poller] = []       # stopped, but still inside a request
         self.alerts: dict[str, AlertEngine] = {}
         self.readings: dict[str, Reading] = {}
         self.errors: dict[str, str] = {}
+        self.history = History(HISTORY_PATH)
+        self.history.sync(self.cfg.people)
+        self.detail: DetailWindow | None = None
         self.update: Update | None = None
         self._upd_thread = None
         self.tray = QSystemTrayIcon(make_icon("--", STATE_COLORS["connecting"]))
@@ -88,7 +83,7 @@ class GlucoPopApp:
         """The wizard still speaks the single-account language; what it produces becomes the
         active person (or the first one, on a fresh install)."""
         wz = SetupWizard(self.cfg, first_run=first_run)
-        wz.setWindowIcon(make_icon("G", QColor("#3ec26b")))
+        wz.setWindowIcon(make_icon("G", STATE_COLORS["ok"]))
         if wz.exec() == QDialog.DialogCode.Accepted:
             from .config import new_person
             person = self.cfg.active()
@@ -113,7 +108,7 @@ class GlucoPopApp:
         if self.widget is None:
             self.widget = GlucoseWidget(self.cfg)
             self.widget.moved.connect(self._on_moved)
-            self.widget.double_clicked.connect(self.open_site)
+            self.widget.clicked.connect(self.open_details)
             self.widget.context_menu.connect(lambda pos: self.menu.exec(pos))
             self.widget.person_clicked.connect(self.set_active)
         else:
@@ -134,14 +129,19 @@ class GlucoPopApp:
             # the last person of the loop
             poller.reading.connect(lambda r, pid=pid: self._on_reading(pid, r))
             poller.error.connect(lambda m, pid=pid: self._on_error(pid, m))
+            poller.past.connect(lambda pts, pid=pid, key=account_key(person): self._on_past(pid, key, pts))
             self.pollers[pid] = poller
             poller.start()
 
     def _stop_pollers(self) -> None:
+        """Lets go of every poller. One in the middle of a slow request cannot be stopped at once: it
+        is cut off from the app, so nothing it still brings is shown, and kept until it has ended,
+        because destroying a running thread takes the whole program with it."""
         for poller in self.pollers.values():
+            for sig in (poller.reading, poller.error, poller.past):
+                sig.disconnect()
             poller.stop()
-        for poller in self.pollers.values():
-            poller.wait(3000)
+        self._ending = [t for t in self._ending + list(self.pollers.values()) if not t.wait(150)]
         self.pollers.clear()
         self.alerts.clear()
 
@@ -151,9 +151,15 @@ class GlucoPopApp:
         for d in (self.readings, self.errors):
             for pid in [k for k in d if k not in live]:
                 d.pop(pid, None)
+        self.history.sync(self.cfg.people)
 
     def quit(self) -> None:
         self._stop_pollers()
+        self.history.save(force=True)
+        for t in self._ending:
+            if not t.wait(1500):
+                t.terminate()
+                t.wait(500)
         self.tray.hide()
         self.app.quit()
 
@@ -175,6 +181,7 @@ class GlucoPopApp:
             return
         self.cfg.upsert(dlg.person())
         self.cfg.save()
+        self.history.sync(self.cfg.people)
         self._build_menu()
         self._start_pollers()
 
@@ -196,8 +203,23 @@ class GlucoPopApp:
 
         add("GlucoPop · " + tr("credit"), enabled=False)
         m.addSeparator()
-        self.act_toggle = add(tr("m_hide"), self.toggle_widget)
+        add(tr("m_details"), self.open_details)
+        self.act_toggle = add(tr("m_show") if self.widget and not self.widget.isVisible() else tr("m_hide"), self.toggle_widget)
         add(tr("m_refresh"), self.refresh_now)
+
+        if snoozed(self.cfg):
+            until = time.strftime("%H:%M", time.localtime(self.cfg["snooze_until"]))
+            add(tr("s_snoozed_short", time=until), enabled=False)
+            add(tr("m_snooze_end"), lambda: self.snooze(0))
+        else:
+            nap = m.addMenu(tr("m_snooze"))
+            self._snooze_menu = nap
+            for minutes in (30, 60, 120, 240, 480):
+                text = tr("snooze_min", n=minutes) if minutes < 60 else tr("hours_short", n=minutes // 60)
+                add(text, lambda _=False, n=minutes: self.snooze(n), menu=nap)
+            nap.addSeparator()
+            add(tr("snooze_urgent"), enabled=False, menu=nap)
+        m.addSeparator()
 
         people = self.cfg.people
         if len(people) > 1:
@@ -226,6 +248,13 @@ class GlucoPopApp:
         add(tr("m_quit"), self.quit)
         self.tray.setContextMenu(m)
 
+    def snooze(self, minutes: int) -> None:
+        """Quiet for a while. An urgent low is never quiet: see AlertEngine.should_notify."""
+        self.cfg["snooze_until"] = time.time() + minutes * 60 if minutes else 0
+        self.cfg.save()
+        self._build_menu()
+        self._reclassify(notify=False)
+
     def _tray_activated(self, reason) -> None:
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
             self.toggle_widget(force_show=True)
@@ -239,6 +268,29 @@ class GlucoPopApp:
         else:
             self.widget.show(); self.widget.raise_()
             self.act_toggle.setText(tr("m_hide"))
+
+    def open_details(self) -> None:
+        if self.detail is None:
+            self.detail = DetailWindow(self.cfg)
+            self.detail.setWindowIcon(self.app.windowIcon())
+            self.detail.hours_changed.connect(self._on_hours)
+        self._show_details()
+        self.detail.showNormal()
+        self.detail.raise_()
+        self.detail.activateWindow()
+
+    def _on_hours(self, hours: int) -> None:
+        self.cfg["detail_hours"] = hours
+        self.cfg.save()
+
+    def _show_details(self) -> None:
+        a = self.cfg.active()
+        if self.detail is None or a is None:
+            return
+        pid = a["id"]
+        many = len(self.cfg.people) > 1
+        self.detail.set_data(self.readings.get(pid), self._state_of(pid), self.cfg.person_name(a) if many or a.get("name") else "",
+                             self.history.points(pid), self.errors.get(pid, ""))
 
     def refresh_now(self) -> None:
         for poller in self.pollers.values():
@@ -270,14 +322,13 @@ class GlucoPopApp:
             self._build_menu()
             if self.widget:
                 self.widget.apply_config()
+            if self.detail:
+                self.detail.restyle()
             new_people = [(p["id"], p["source"], tuple(sorted(p["cfg"].items()))) for p in self.cfg.people]
             self._forget_stale_people()
             if self.cfg["refresh_seconds"] != old_refresh or new_people != old_people:
                 self._start_pollers()
-            else:
-                for pid in list(self.alerts):
-                    self.alerts[pid] = AlertEngine(self.cfg)
-            self._reclassify()
+            self._reclassify(notify=False)
 
     def rerun_setup(self) -> None:
         """Re-runs the wizard for the active person — the others are untouched."""
@@ -285,9 +336,13 @@ class GlucoPopApp:
             a = self.cfg.active()
             if a:
                 self.readings.pop(a["id"], None)
+            self.history.sync(self.cfg.people)
             if self.widget:
-                self.widget.reading = None
+                self.widget.clear()
                 self.widget.apply_config()
+            if self.detail:
+                self.detail.restyle()
+                self._show_details()
             self._start_pollers()
 
     def forget_all(self) -> None:
@@ -300,8 +355,12 @@ class GlucoPopApp:
         self.cfg.update(source="", source_cfg={}, setup_done=False)
         self.cfg.save()
         self.readings.clear(); self.errors.clear()
+        self.history.sync([])
+        self.history.save(force=True)
+        if self.detail:
+            self.detail.close()
         if self.widget:
-            self.widget.reading = None
+            self.widget.clear()
             self.widget.set_rows([])
             self.widget.hide()
         if self.run_wizard(first_run=True):
@@ -360,7 +419,17 @@ class GlucoPopApp:
     def _on_reading(self, pid: str, r: Reading) -> None:
         self.readings[pid] = r
         self.errors.pop(pid, None)
+        self.history.add(pid, [(r.timestamp, r.mgdl)])
+        self.history.save()
         self._reclassify(notify_for=pid)
+
+    def _on_past(self, pid: str, key: str, points: list) -> None:
+        person = self.cfg.person(pid)
+        if person is None or account_key(person) != key:
+            return              # asked before the row moved to another account
+        self.history.add(pid, points)
+        self.history.save()
+        self._reclassify(notify=False)
 
     def _on_error(self, pid: str, msg: str) -> None:
         self.errors[pid] = msg
@@ -371,6 +440,7 @@ class GlucoPopApp:
             self.tray.setToolTip(f"GlucoPop – {msg}")
             if pid not in self.readings:
                 self.tray.setIcon(make_icon("!", STATE_COLORS["error"]))
+            self._show_details()
         self._update_rows()
 
     def _state_of(self, pid: str) -> str:
@@ -396,15 +466,18 @@ class GlucoPopApp:
                 "id": pid,
                 "name": self.cfg.person_name(person),
                 "text": r.value_text(unit) if r else "--",
-                "arrow": r.arrow if r else "",
+                "trend": r.trend if r and self._state_of(pid) != "stale" else "NONE",
                 "state": self._state_of(pid),
             })
         self.widget.set_rows(rows)
 
-    def _reclassify(self, notify_for: str | None = None) -> None:
+    def _reclassify(self, notify_for: str | None = None, notify: bool = True) -> None:
         active = self.cfg.active()
         if not active:
             return
+        if self.cfg.get("snooze_until") and not snoozed(self.cfg):
+            self.cfg["snooze_until"] = 0
+            self._build_menu()
         unit = self.cfg["unit"]
         many = len(self.cfg.people) > 1
 
@@ -414,10 +487,18 @@ class GlucoPopApp:
             state = self._state_of(active["id"])
             txt = ar.value_text(unit)
             if self.widget:
-                self.widget.set_reading(ar, state, self.cfg.person_name(active) if many else "")
+                self.widget.set_reading(ar, state, self.cfg.person_name(active) if many else "",
+                                        self.history.points(active["id"], 3), self._delta(active["id"], ar))
+                if active["id"] in self.errors:
+                    self.widget.set_error(self.errors[active["id"]])
             self.tray.setIcon(make_icon(txt if state != "stale" else "…", STATE_COLORS[state]))
             self.tray.setToolTip(f"{txt} {unit} {ar.arrow}  ({age_text(ar.age_seconds)})")
+        elif self.widget and self.widget.reading is not None:
+            self.widget.clear()                 # switched to someone whose value has not come yet
+        self._show_details()
         self._update_rows()
+        if not notify:
+            return
 
         # alerts: every person is judged on their own, including the ones in the small rows
         for person in self.cfg.people:
@@ -429,13 +510,22 @@ class GlucoPopApp:
             if not r or not engine:
                 continue
             state = engine.classify(r)
+            moving = engine.moving(state, r, self.history.points(pid, 1))
             should = engine.should_notify(state)
-            if should and person.get("alerts", True):
-                self._notify(state, r, self.cfg.person_name(person) if many else "")
+            fast = engine.should_announce(state, moving, should)
+            if person.get("alerts", True) and (should or fast):
+                self._notify(state if should else fast, r, self.cfg.person_name(person) if many else "", moving)
 
-    def _notify(self, state: str, r: Reading, who: str = "") -> None:
+    def _delta(self, pid: str, r: Reading) -> float | None:
+        d = r.extra.get("delta")
+        return d if d is not None else self.history.delta(pid)
+
+    def _notify(self, state: str, r: Reading, who: str = "", moving: str | None = None) -> None:
+        """`state` is what is wrong, or 'rise' / 'fall' for a fast change on its own."""
         unit = self.cfg["unit"]
         body = f"{r.value_text(unit)} {unit} {r.arrow}  ({age_text(r.age_seconds)})"
+        if moving and state not in ("rise", "fall"):
+            body += "  ·  " + tr("n_rising_fast" if moving == "rise" else "n_falling_fast")
         if state == "stale":
             title, body = tr("n_stale_title"), tr("n_stale_body", age=age_text(r.age_seconds))
             icon = QSystemTrayIcon.MessageIcon.Information
@@ -443,6 +533,8 @@ class GlucoPopApp:
             title, icon = tr("n_urgent_title"), QSystemTrayIcon.MessageIcon.Critical
         elif state == "low":
             title, icon = tr("n_low_title"), QSystemTrayIcon.MessageIcon.Warning
+        elif state in ("rise", "fall"):
+            title, icon = tr(f"n_{state}_title"), QSystemTrayIcon.MessageIcon.Warning
         else:
             title, icon = tr("n_high_title"), QSystemTrayIcon.MessageIcon.Warning
         if who:
@@ -488,13 +580,14 @@ def main() -> int:
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    app.setWindowIcon(make_icon("G", QColor("#3ec26b")))
+    app.setWindowIcon(make_icon("G", STATE_COLORS["ok"]))
 
     # single instance
     lock_path = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.TempLocation) + "/glucopop.lock"
     lock = QLockFile(lock_path)
+    i18n.set_language(Config().get("language"))
     if not lock.tryLock(100):
-        QMessageBox.information(None, "GlucoPop", "GlucoPop is already running (see the system tray).")
+        QMessageBox.information(None, "GlucoPop", tr("running"))
         return 0
 
     if not QSystemTrayIcon.isSystemTrayAvailable():

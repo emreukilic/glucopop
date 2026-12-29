@@ -490,6 +490,7 @@ class CareLink(Source):
         self.session = session or requests.Session()
         self.now = now
         self._forbidden_at = 0.0
+        self._last: Optional[tuple[float, dict[str, Any]]] = None
         if self.region == "us":
             self.website = "https://carelink.minimed.com/"
 
@@ -537,8 +538,18 @@ class CareLink(Source):
         except ValueError:
             raise SourceError("bad_response") from None
 
-    def latest(self) -> Reading:
+    def _parsed(self) -> dict[str, Any]:
         p = parse_message(self._message(), self.now(), device_offset(self.now()))
+        self._last = (self.now(), p)
+        return p
+
+    def history(self, hours: float) -> list[tuple[float, float]]:
+        """The same message carries the day's readings; one fetched a moment ago is not fetched again."""
+        p = self._last[1] if self._last and self.now() - self._last[0] < 120 else self._parsed()
+        return p["points"]
+
+    def latest(self) -> Reading:
+        p = self._parsed()
         if not p["latest"]:
             # Medtronic says why there is nothing to show; its words beat a generic guess
             raise SourceError(f"carelink_status:{p['status']}" if p["status"] else "no_data")

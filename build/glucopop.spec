@@ -15,7 +15,9 @@ a = Analysis(
     [os.path.join(root, "run.py")],
     pathex=[root],
     binaries=[],
-    datas=[],
+    # the Wizard and Hero drawings (their own licence is in the folder) and the small control icons
+    datas=[(os.path.join(root, "glucopop", "art"), "glucopop/art"),
+           (os.path.join(root, "glucopop", "ui", "icons"), "glucopop/ui/icons")],
     # Qt WebEngine (the Medtronic sign-in window) is imported only when that window opens, so the
     # import analysis would not see it on its own.
     hiddenimports=collect_submodules("keyring.backends") + ["truststore", "PySide6.QtWebEngineCore",
@@ -44,9 +46,9 @@ a = Analysis(
 )
 
 # Qt WebEngine carries its own interface strings (a page's right-click menu, form hints) in some
-# fifty languages. GlucoPop speaks Turkish and English, and English is Chromium's fallback for the
-# rest, so the other packs are ~30 MB nobody would see.
-KEEP_LOCALES = {"en-US.pak", "en-GB.pak", "tr.pak"}
+# fifty languages. GlucoPop speaks five of them, and English is Chromium's fallback for the rest
+# (Azerbaijani has no pack), so the other packs are ~30 MB nobody would see.
+KEEP_LOCALES = {"en-US.pak", "en-GB.pak", "tr.pak", "de.pak", "es.pak", "es-419.pak"}
 a.datas = [d for d in a.datas
            if "qtwebengine_locales" not in d[0].replace("\\", "/") or os.path.basename(d[0]) in KEEP_LOCALES]
 

@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox,
-                               QPushButton, QScrollArea, QSlider, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtCore import QRectF, Qt, QThread, QTime, Signal
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
+from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton, QScrollArea,
+                               QSlider, QSpinBox, QStackedWidget, QTimeEdit, QVBoxLayout, QWidget)
 
 from .. import sources
 from ..core import error_text
 from ..i18n import LANGUAGES, age_text, tr
 from ..sources import Field
+from . import style
+from .style import Card, Switch, show_row
 
 
 class TestThread(QThread):
@@ -49,23 +52,22 @@ class CredentialForm(QWidget):
         self._cl: dict[str, str] | None = None
         self._cl_patients: list[dict] = []
 
-        self.form = QFormLayout()
-        self.form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        self.form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        self.card: Card | None = None
+        self.rows: dict[str, QWidget] = {}
         self.test_btn = QPushButton(tr("wz_test"))
+        self.test_btn.setAutoDefault(False)
         self.test_btn.clicked.connect(self.run_test)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         row = QHBoxLayout()
-        row.addWidget(self.test_btn)
+        row.setSpacing(14)
+        row.addWidget(self.test_btn, 0, Qt.AlignmentFlag.AlignTop)
         row.addWidget(self.status, 1)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addLayout(self.form)
-        lay.addSpacing(8)
-        lay.addLayout(row)
-        lay.addStretch(1)
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(0, 0, 0, 0)
+        self.lay.setSpacing(14)
+        self.lay.addLayout(row)
 
     # ------------------------------------------------------------------ build
     def set_source(self, source_id: str, values: dict[str, Any] | None = None) -> None:
@@ -75,9 +77,13 @@ class CredentialForm(QWidget):
         self.test_btn.setEnabled(True)
         self._cl = None
         self._cl_patients = []
-        while self.form.rowCount():
-            self.form.removeRow(0)
+        if self.card is not None:
+            self.card.setParent(None)
+            self.card.deleteLater()
+        self.card = Card(sources.SOURCE_INFO[source_id]["title"], tr(sources.SOURCE_INFO[source_id]["desc"]))
+        self.lay.insertWidget(0, self.card)
         self.inputs.clear()
+        self.rows.clear()
         cls = sources.SOURCES[source_id]
         self.fields = cls.fields
         values = values or {}
@@ -99,15 +105,8 @@ class CredentialForm(QWidget):
                     le.setPlaceholderText("https://…")
                 le.textChanged.connect(self._invalidate)
                 w = le
-            if f.help_key:
-                w.setToolTip(tr(f.help_key))
-            label = tr(f.label_key)
-            self.form.addRow(label + ("" if f.required else " ⁽ᵒᵖᵗ⁾"), w)
-            if f.help_key:
-                h = QLabel(tr(f.help_key))
-                h.setWordWrap(True)
-                h.setStyleSheet("color: palette(mid); font-size: 11px;")
-                self.form.addRow("", h)
+            label = tr(f.label_key) + ("" if f.required else f"  ({tr('optional')})")
+            self.rows[f.key] = self.card.row(label, w, tr(f.help_key) if f.help_key else "", stretch=f.kind != "choice")
             self.inputs[f.key] = w
         # medtrum: show/hide follow_user depending on type
         if source_id == "medtrum":
@@ -124,28 +123,29 @@ class CredentialForm(QWidget):
         self.cl_btn = QPushButton(tr("cl_login_again") if self._cl["username"] else tr("cl_login"))
         self.cl_btn.clicked.connect(self._carelink_login)
         self.cl_who = QLabel(tr("cl_signed_in", user=self._cl["username"]) if self._cl["username"] else "")
-        self.cl_who.setStyleSheet("color: palette(mid); font-size: 11px;")
+        self.cl_who.setProperty("role", "help")
         self.cl_patient = QComboBox()
         self.cl_patient.currentIndexChanged.connect(self._carelink_patient)
-        self.form.addRow("", self.cl_btn)
-        self.form.addRow("", self.cl_who)
-        self.form.addRow(tr("cl_patient"), self.cl_patient)
+        box = QWidget()
+        line = QHBoxLayout(box)
+        line.setContentsMargins(0, 10, 0, 10)
+        line.addWidget(self.cl_btn)
+        line.addWidget(self.cl_who, 1)
+        self.card.full(box)
+        self.rows["cl_patient"] = self.card.row(tr("cl_patient"), self.cl_patient)
         self._carelink_show_patients(False)
         # the region is part of the sign-in: moving it undoes the sign-in
         self.inputs["region"].currentIndexChanged.connect(self._carelink_region)
         self.test_btn.setEnabled(bool(self._cl["username"]))
 
     def _carelink_show_patients(self, show: bool) -> None:
-        self.cl_patient.setVisible(show)
-        lbl = self.form.labelForField(self.cl_patient)
-        if lbl:
-            lbl.setVisible(show)
+        show_row(self.rows["cl_patient"], show)
 
     def _carelink_login(self) -> None:
         from .carelink_login import sign_in
         who, err = sign_in(self.inputs["region"].currentData(), self)
         if err:
-            self.status.setText("❌ " + err)
+            self._say(err, bad=True)
             return
         if not who:
             return          # the window was closed: a change of mind, not an error
@@ -178,12 +178,7 @@ class CredentialForm(QWidget):
         self.test_btn.setEnabled(False)
 
     def _medtrum_toggle(self) -> None:
-        is_follow = self.inputs["account_type"].currentData() == "follow"
-        w = self.inputs["follow_user"]
-        w.setVisible(is_follow)
-        lbl = self.form.labelForField(w)
-        if lbl:
-            lbl.setVisible(is_follow)
+        show_row(self.rows["follow_user"], self.inputs["account_type"].currentData() == "follow")
 
     def _invalidate(self, *_a) -> None:
         if self.ok:
@@ -205,14 +200,20 @@ class CredentialForm(QWidget):
         vals = self.values()
         return [tr(f.label_key) for f in self.fields if f.required and not vals.get(f.key)]
 
+    def _say(self, text: str, bad: bool = False) -> None:
+        self.status.setText(text)
+        self.status.setProperty("role", "error" if bad else "")
+        self.status.style().unpolish(self.status)
+        self.status.style().polish(self.status)
+
     # ------------------------------------------------------------------ test
     def run_test(self) -> None:
         miss = self.missing_required()
         if miss:
-            self.status.setText("⚠ " + ", ".join(miss))
+            self._say(tr("wz_missing", fields=", ".join(miss)), bad=True)
             return
         self.test_btn.setEnabled(False)
-        self.status.setText(tr("wz_testing"))
+        self._say(tr("wz_testing"))
         self._thread = TestThread(self.source_id, self.values())
         self._thread.done.connect(self._on_done)
         self._thread.start()
@@ -222,120 +223,289 @@ class CredentialForm(QWidget):
         self.ok = ok
         if ok:
             unit = self.unit_getter()
-            self.status.setText("✅ " + tr("wz_test_ok", value=r.value_text(unit), unit=unit, arrow=r.arrow,
-                                          age=age_text(r.age_seconds)))
+            self._say(tr("wz_test_ok", value=r.value_text(unit), unit=unit, arrow=r.arrow, age=age_text(r.age_seconds)))
         else:
-            self.status.setText("❌ " + tr("wz_test_fail", err=err))
+            self._say(tr("wz_test_fail", err=err), bad=True)
         self.tested.emit(ok)
 
 
-class SettingsForm(QWidget):
-    """Widget appearance + alert settings."""
+MMOL = 18.0
 
-    def __init__(self, cfg, show_language=True, parent=None):
+
+class Tile(QAbstractButton):
+    """One look to choose: a picture and its name."""
+
+    def __init__(self, key: tuple[str, str], text: str, picture: str = "", parent=None):
         super().__init__(parent)
+        self.key, self.text_, self.pic = key, text, picture
+        self.setCheckable(True)
+        self.setAccessibleName(text)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(124, 82)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def paintEvent(self, _e) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        c = style.worn()
+        box = QRectF(3, 3, self.width() - 6, 50)
+        p.save()
+        p.setClipPath(style.rounded(box, 8))
+        if self.pic:
+            from .widget import GROUND
+            g = QLinearGradient(box.topLeft(), box.bottomLeft())
+            for at, col in zip((0, 1), GROUND[self.pic]):
+                g.setColorAt(at, QColor(col))
+            p.fillRect(box, g)
+            p.drawPixmap(box, style.picture(f"{self.pic}_ok"), QRectF(style.picture(f"{self.pic}_ok").rect()))
+        else:
+            p.fillRect(box, QColor(c.fill))
+            pm = style.picture("drop_plain_ok")
+            p.drawPixmap(QRectF(box.center().x() - 19, box.top() + 6, 38, 38), pm, QRectF(pm.rect()))
+        p.restore()
+        if self.isChecked() or self.hasFocus():
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(c.accent if self.isChecked() else c.label3), 2))
+            p.drawRoundedRect(box.adjusted(-1.5, -1.5, 1.5, 1.5), 9.5, 9.5)
+        p.setPen(QColor(c.label if self.isChecked() else c.label2))
+        p.setFont(style.font(12, style.DEMI if self.isChecked() else style.font(12).weight()))
+        p.drawText(QRectF(0, 58, self.width(), 20), Qt.AlignmentFlag.AlignCenter,
+                   p.fontMetrics().elidedText(self.text_, Qt.TextElideMode.ElideRight, self.width()))
+
+
+class SettingsForm:
+    """The settings as grouped cards. The settings window spreads the cards over its pages; the first
+    run shows only the ones that matter on day one."""
+
+    def __init__(self, cfg):
         self.cfg = cfg
-        form = QFormLayout(self)
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        self.touched: set[str] = set()      # only cards that were asked for are written back
 
-        self.lang = QComboBox()
-        for code, name in LANGUAGES:
-            self.lang.addItem(name, code)
-        self.lang.setCurrentIndex(max(0, self.lang.findData(cfg["language"])))
-        if show_language:
-            form.addRow(tr("s_language"), self.lang)
-
+    # ------------------------------------------------------------------ cards
+    def range_card(self) -> Card:
+        cfg = self.cfg
+        self.touched.add("range")
         self.unit = QComboBox()
         self.unit.addItems(["mg/dL", "mmol/L"])
         self.unit.setCurrentText(cfg["unit"])
-        self.unit.currentTextChanged.connect(self._unit_changed)
-        form.addRow(tr("s_unit"), self.unit)
+        self.urgent, self.low, self.high = QDoubleSpinBox(), QDoubleSpinBox(), QDoubleSpinBox()
+        self._mg = {self.urgent: cfg["urgent_low"], self.low: cfg["low"], self.high: cfg["high"]}
+        card = Card(tr("s_range"), tr("s_range_help"))
+        card.row(tr("s_unit"), self.unit)
+        card.row(tr("s_urgent_low"), self.urgent)
+        card.row(tr("s_low"), self.low)
+        card.row(tr("s_high"), self.high)
+        self.order = style.label("", "error", True)
+        self.order.setContentsMargins(14, 0, 14, 0)
+        self.order.hide()
+        card.layout().addWidget(self.order)
+        self._show_unit(cfg["unit"])
+        self.unit.currentTextChanged.connect(self._show_unit)
+        for sb in (self.urgent, self.low, self.high):
+            sb.valueChanged.connect(lambda v, sb=sb: self._typed(sb, v))
+        return card
 
-        self.low = QDoubleSpinBox(); self.high = QDoubleSpinBox(); self.urgent = QDoubleSpinBox()
-        for sb in (self.low, self.high, self.urgent):
-            sb.setRange(1, 600)
-        self._set_thresholds(cfg["unit"], cfg["low"], cfg["high"], cfg["urgent_low"])
-        form.addRow(tr("s_urgent_low"), self.urgent)
-        form.addRow(tr("s_low"), self.low)
-        form.addRow(tr("s_high"), self.high)
+    def alerts_card(self) -> Card:
+        cfg = self.cfg
+        self.touched.add("alerts")
+        self.notify, self.sound, self.rapid = Switch(cfg["notify"]), Switch(cfg["sound"]), Switch(cfg.get("rapid", True))
+        self.repeat = _spin(1, 120, cfg["repeat_minutes"], tr("s_min"))
+        card = Card(tr("s_alerts"))
+        card.row(tr("s_notify"), self.notify)
+        rows = [card.row(tr("s_sound"), self.sound), card.row(tr("s_repeat"), self.repeat, tr("s_repeat_help")),
+                card.row(tr("s_rapid"), self.rapid, tr("s_rapid_help"))]
+        self._follow(self.notify, rows)
+        return card
 
-        self.refresh = QSpinBox(); self.refresh.setRange(20, 600); self.refresh.setSuffix(" " + tr("s_sec"))
-        self.refresh.setValue(int(cfg["refresh_seconds"]))
-        form.addRow(tr("s_refresh"), self.refresh)
+    def night_card(self) -> Card:
+        cfg = self.cfg
+        self.touched.add("night")
+        self.night = Switch(cfg.get("night", False))
+        self.night_start, self.night_end = QTimeEdit(), QTimeEdit()
+        for w, key in ((self.night_start, "night_start"), (self.night_end, "night_end")):
+            w.setDisplayFormat("HH:mm")
+            w.setTime(QTime(int(cfg.get(key)) // 60, int(cfg.get(key)) % 60))
+        self.night_low, self.night_high = QDoubleSpinBox(), QDoubleSpinBox()
+        self._mg.update({self.night_low: cfg.get("night_low", 80), self.night_high: cfg.get("night_high", 200)})
+        card = Card(tr("s_night"), tr("s_night_help"))
+        card.row(tr("s_night_on"), self.night)
+        rows = [card.row(tr("s_night_start"), self.night_start), card.row(tr("s_night_end"), self.night_end),
+                card.row(tr("s_low"), self.night_low), card.row(tr("s_high"), self.night_high)]
+        self._show_unit(self.unit.currentText())
+        for sb in (self.night_low, self.night_high):
+            sb.valueChanged.connect(lambda v, sb=sb: self._typed(sb, v))
+        self.night.toggled.connect(lambda *_: self.valid())
+        self._follow(self.night, rows)
+        return card
 
-        self.stale = QSpinBox(); self.stale.setRange(6, 120); self.stale.setSuffix(" " + tr("s_min"))
-        self.stale.setValue(int(cfg["stale_minutes"]))
-        form.addRow(tr("s_stale"), self.stale)
+    def data_card(self) -> Card:
+        self.touched.add("data")
+        self.refresh = _spin(20, 600, self.cfg["refresh_seconds"], tr("s_sec"))
+        self.stale = _spin(6, 120, self.cfg["stale_minutes"], tr("s_min"))
+        card = Card()
+        card.row(tr("s_stale"), self.stale, tr("s_stale_help"))
+        card.row(tr("s_refresh"), self.refresh)
+        return card
 
-        self.notify = QCheckBox(tr("s_notify")); self.notify.setChecked(bool(cfg["notify"]))
-        self.sound = QCheckBox(tr("s_sound")); self.sound.setChecked(bool(cfg["sound"]))
-        self.repeat = QSpinBox(); self.repeat.setRange(1, 120); self.repeat.setSuffix(" " + tr("s_min"))
-        self.repeat.setValue(int(cfg["repeat_minutes"]))
-        form.addRow("", self.notify)
-        form.addRow("", self.sound)
-        form.addRow(tr("s_repeat"), self.repeat)
+    def look_cards(self) -> list[Card]:
+        cfg = self.cfg
+        self.touched.add("look")
+        self.theme = _combo([(tr("t_system"), "system"), (tr("t_light"), "light"), (tr("t_dark"), "dark")], cfg["theme"])
+        look = Card(tr("s_appearance"))
+        look.row(tr("s_theme"), self.theme)
+        out = [look]
 
-        self.size = QComboBox()
-        for k, key in (("small", "s_small"), ("medium", "s_medium"), ("large", "s_large")):
-            self.size.addItem(tr(key), k)
-        self.size.setCurrentIndex(max(0, self.size.findData(cfg["size"])))
-        form.addRow(tr("s_size"), self.size)
+        self.tiles = QButtonGroup()
+        self.tiles.setExclusive(True)
+        if style.ART.is_dir():
+            magic = Card(tr("mg_theme"), tr("mg_help"))
+            box = QWidget()
+            grid = QGridLayout(box)
+            grid.setContentsMargins(0, 10, 0, 8)
+            grid.setSpacing(8)
+            now = (style.costume(cfg), style.scene(cfg) if style.costume(cfg) == "wizard" else "")
+            for i, (key, text, pic) in enumerate((
+                    (("", ""), tr("mg_none"), ""),
+                    (("wizard", "potion"), tr("mg_scene_potion"), "potion"),
+                    (("wizard", "stars"), tr("mg_scene_stars"), "stars"),
+                    (("wizard", "tower"), tr("mg_scene_tower"), "tower"),
+                    (("hero", ""), "Hero", "city"))):
+                t = Tile(key, text, pic)
+                t.setChecked(key == now)
+                self.tiles.addButton(t)
+                grid.addWidget(t, i // 3, i % 3)
+            grid.setColumnStretch(3, 1)
+            magic.full(box)
+            out.append(magic)
 
-        self.theme = QComboBox()
-        self.theme.addItem(tr("t_dark"), "dark"); self.theme.addItem(tr("t_light"), "light")
-        self.theme.setCurrentIndex(max(0, self.theme.findData(cfg["theme"])))
-        form.addRow(tr("s_theme"), self.theme)
-
-        self.opacity = QSlider(Qt.Orientation.Horizontal); self.opacity.setRange(30, 100)
+        self.size = _combo([(tr("s_small"), "small"), (tr("s_medium"), "medium"), (tr("s_large"), "large")], cfg["size"])
+        self.opacity = QSlider(Qt.Orientation.Horizontal)
+        self.opacity.setRange(30, 100)
         self.opacity.setValue(int(float(cfg["opacity"]) * 100))
-        form.addRow(tr("s_opacity"), self.opacity)
+        self.opacity.setMinimumSize(170, 26)
+        self.curve, self.delta = Switch(cfg.get("show_curve", True)), Switch(cfg["show_delta"])
+        self.others, self.ontop = Switch(cfg.get("show_others", True)), Switch(cfg["always_on_top"])
+        win = Card(tr("s_window"))
+        win.row(tr("s_size"), self.size)
+        win.row(tr("s_opacity"), self.opacity)
+        win.row(tr("s_curve"), self.curve, tr("s_curve_help"))
+        win.row(tr("s_show_delta"), self.delta)
+        win.row(tr("s_show_others"), self.others)
+        win.row(tr("s_click_through"), self.ontop)
+        return [*out, win]
 
-        self.delta = QCheckBox(tr("s_show_delta")); self.delta.setChecked(bool(cfg["show_delta"]))
-        self.others = QCheckBox(tr("s_show_others")); self.others.setChecked(bool(cfg.get("show_others", True)))
-        self.ontop = QCheckBox(tr("s_click_through")); self.ontop.setChecked(bool(cfg["always_on_top"]))
-        self.autostart = QCheckBox(tr("s_autostart")); self.autostart.setChecked(bool(cfg["autostart"]))
-        form.addRow("", self.delta)
-        form.addRow("", self.others)
-        form.addRow("", self.ontop)
-        form.addRow("", self.autostart)
+    def general_card(self) -> Card:
+        self.touched.add("general")
+        self.lang = _combo([(name, code) for code, name in LANGUAGES], self.cfg["language"])
+        self.autostart = Switch(self.cfg["autostart"])
+        card = Card(tr("s_general"))
+        card.row(tr("s_language"), self.lang)
+        card.row(tr("s_autostart"), self.autostart)
+        return card
 
-    def _set_thresholds(self, unit: str, low, high, urgent) -> None:
+    # ------------------------------------------------------------------ behaviour
+    @staticmethod
+    def _follow(switch: Switch, rows: list[QWidget]) -> None:
+        """Rows that mean something only while the switch is on."""
+        def show(on: bool) -> None:
+            for r in rows:
+                show_row(r, on)
+        switch.toggled.connect(show)
+        show(switch.isChecked())
+
+    def _show_unit(self, unit: str) -> None:
         mmol = unit == "mmol/L"
-        for sb, v in ((self.low, low), (self.high, high), (self.urgent, urgent)):
+        for sb, mg in self._mg.items():
+            sb.blockSignals(True)
             sb.setDecimals(1 if mmol else 0)
             sb.setSingleStep(0.1 if mmol else 1)
+            sb.setRange(1 if mmol else 20, 30 if mmol else 500)
             sb.setSuffix(" " + unit)
-            sb.setValue(float(v) / 18.0 if mmol else float(v))
+            sb.setMinimumWidth(130)
+            sb.setValue(float(mg) / MMOL if mmol else float(mg))
+            sb.blockSignals(False)
 
-    def _unit_changed(self, unit: str) -> None:
-        # convert displayed thresholds between units (values are stored in mg/dL)
-        prev_mmol = self.low.decimals() == 1
-        conv = (lambda v: v * 18.0) if prev_mmol else (lambda v: v)
-        self._set_thresholds(unit, conv(self.low.value()), conv(self.high.value()), conv(self.urgent.value()))
+    def _typed(self, sb: QDoubleSpinBox, v: float) -> None:
+        # kept in mg/dL, so switching the unit back and forth does not wear the number down
+        self._mg[sb] = v * MMOL if self.unit.currentText() == "mmol/L" else v
+        self.valid()
+
+    def valid(self) -> bool:
+        """Urgent low, low and high have to be in that order, by day and by night."""
+        if "range" not in self.touched:
+            return True
+        m = self._mg
+        ok = m[self.urgent] < m[self.low] < m[self.high]
+        if "night" in self.touched and self.night.isChecked():
+            ok = ok and m[self.urgent] < m[self.night_low] < m[self.night_high]
+        self.order.setText("" if ok else tr("s_range_order"))
+        self.order.setVisible(not ok)
+        return ok
 
     def apply(self) -> None:
-        unit = self.unit.currentText()
-        k = 18.0 if unit == "mmol/L" else 1.0
-        self.cfg.update(
-            language=self.lang.currentData(),
-            unit=unit,
-            low=round(self.low.value() * k, 1),
-            high=round(self.high.value() * k, 1),
-            urgent_low=round(self.urgent.value() * k, 1),
-            refresh_seconds=self.refresh.value(),
-            stale_minutes=self.stale.value(),
-            notify=self.notify.isChecked(),
-            sound=self.sound.isChecked(),
-            repeat_minutes=self.repeat.value(),
-            size=self.size.currentData(),
-            theme=self.theme.currentData(),
-            opacity=self.opacity.value() / 100.0,
-            show_delta=self.delta.isChecked(),
-            show_others=self.others.isChecked(),
-            always_on_top=self.ontop.isChecked(),
-            autostart=self.autostart.isChecked(),
-        )
+        c, t = self.cfg, self.touched
+        if "range" in t:
+            c.update(unit=self.unit.currentText(), low=round(self._mg[self.low], 1), high=round(self._mg[self.high], 1),
+                     urgent_low=round(self._mg[self.urgent], 1))
+        if "alerts" in t:
+            c.update(notify=self.notify.isChecked(), sound=self.sound.isChecked(), rapid=self.rapid.isChecked(),
+                     repeat_minutes=self.repeat.value())
+        if "night" in t:
+            start, end = self.night_start.time(), self.night_end.time()
+            c.update(night=self.night.isChecked(), night_start=start.hour() * 60 + start.minute(),
+                     night_end=end.hour() * 60 + end.minute(), night_low=round(self._mg[self.night_low], 1),
+                     night_high=round(self._mg[self.night_high], 1))
+        if "data" in t:
+            c.update(refresh_seconds=self.refresh.value(), stale_minutes=self.stale.value())
+        if "look" in t:
+            c.update(theme=self.theme.currentData(), size=self.size.currentData(), opacity=self.opacity.value() / 100.0,
+                     show_curve=self.curve.isChecked(), show_delta=self.delta.isChecked(),
+                     show_others=self.others.isChecked(), always_on_top=self.ontop.isChecked())
+            tile = self.tiles.checkedButton()
+            if tile:
+                c.update(costume=tile.key[0])
+                if tile.key[1]:
+                    c.update(scene=tile.key[1])
+        if "general" in t:
+            c.update(language=self.lang.currentData(), autostart=self.autostart.isChecked())
 
+
+def _spin(lo: int, hi: int, value, suffix: str) -> QSpinBox:
+    w = QSpinBox()
+    w.setRange(lo, hi)
+    w.setSuffix(" " + suffix)
+    w.setValue(int(value))
+    w.setMinimumWidth(110)
+    return w
+
+
+def _combo(items: list[tuple[str, str]], value) -> QComboBox:
+    w = QComboBox()
+    for text, data in items:
+        w.addItem(text, data)
+    w.setCurrentIndex(max(0, w.findData(value)))
+    w.setMinimumWidth(150)
+    return w
+
+
+def buttons() -> QDialogButtonBox:
+    bb = QDialogButtonBox()
+    bb.addButton(tr("cancel"), QDialogButtonBox.ButtonRole.RejectRole)
+    ok = bb.addButton(tr("save"), QDialogButtonBox.ButtonRole.AcceptRole)
+    ok.setDefault(True)
+    for b in bb.buttons():
+        b.setAutoDefault(b is ok)
+    bb.ok = ok
+    return bb
+
+
+def scroll(w: QWidget) -> QScrollArea:
+    sc = QScrollArea()
+    sc.setWidgetResizable(True)
+    sc.setFrameShape(QScrollArea.Shape.NoFrame)
+    sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    sc.setWidget(w)
+    return sc
 
 
 class PersonDialog(QDialog):
@@ -351,13 +521,12 @@ class PersonDialog(QDialog):
         from ..config import new_person
         self._person = dict(person) if person else new_person()
         self.setWindowTitle(tr("person_edit") if person else tr("person_add"))
-        self.setMinimumSize(560, 520)
+        self.setMinimumSize(600, 560)
+        style.dress(self, style.colors(cfg))
 
         self.name = QLineEdit(self._person.get("name", ""))
         self.name.setPlaceholderText(tr("f_name_auto"))
-        self.alerts = QCheckBox(tr("person_alerts"))
-        self.alerts.setChecked(bool(self._person.get("alerts", True)))
-        self.alerts.setToolTip(tr("person_alerts_help"))
+        self.alerts = Switch(bool(self._person.get("alerts", True)))
 
         self.source = QComboBox()
         for sid in sources.SOURCE_INFO:
@@ -370,24 +539,23 @@ class PersonDialog(QDialog):
         self.cred.tested.connect(lambda *_: self._refresh())
         self.cred.set_source(start, self._person.get("cfg") or {})
 
-        self.hint = QLabel(tr("wz_privacy"))
-        self.hint.setWordWrap(True)
-        self.hint.setStyleSheet("color: palette(mid); font-size: 11px;")
-
-        self.bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.hint = style.label(tr("wz_privacy"), "help", True)
+        self.bb = buttons()
         self.bb.accepted.connect(self.accept)
         self.bb.rejected.connect(self.reject)
 
-        top = QFormLayout()
-        top.addRow(tr("f_name"), self.name)
-        top.addRow(tr("s_sensor"), self.source)
-        sc = QScrollArea(); sc.setWidgetResizable(True); sc.setFrameShape(QScrollArea.Shape.NoFrame); sc.setWidget(self.cred)
+        top = Card()
+        top.row(tr("f_name"), self.name, stretch=True)
+        top.row(tr("s_sensor"), self.source)
+        top.row(tr("person_alerts"), self.alerts, tr("person_alerts_help"))
+        foot = QHBoxLayout()
+        foot.setContentsMargins(20, 10, 20, 16)
+        foot.addWidget(self.hint, 1)
+        foot.addWidget(self.bb)
         lay = QVBoxLayout(self)
-        lay.addLayout(top)
-        lay.addWidget(self.alerts)
-        lay.addWidget(sc, 1)
-        lay.addWidget(self.hint)
-        lay.addWidget(self.bb)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(scroll(style.page(top, self.cred)), 1)
+        lay.addLayout(foot)
         self._refresh()
 
     def _source_changed(self) -> None:
@@ -400,8 +568,8 @@ class PersonDialog(QDialog):
         # The connection has to be proven before the person can be saved: a person that cannot
         # sign in would sit in the widget showing "--" with no hint as to why.
         ok = self.cred.ok
-        self.bb.button(QDialogButtonBox.StandardButton.Ok).setEnabled(ok)
-        self.bb.button(QDialogButtonBox.StandardButton.Ok).setToolTip("" if ok else tr("wz_need_test"))
+        self.bb.ok.setEnabled(ok)
+        self.bb.ok.setToolTip("" if ok else tr("wz_need_test"))
 
     def person(self) -> dict:
         self._person.update(name=self.name.text().strip(), source=self.source.currentData(),
@@ -409,35 +577,42 @@ class PersonDialog(QDialog):
         return self._person
 
 
-class PeopleBox(QGroupBox):
+class PeopleBox(QWidget):
     """The list of followed people inside the settings dialog: add, edit, remove, reorder-free."""
 
     def __init__(self, cfg, parent=None):
-        super().__init__(tr("people"), parent)
+        super().__init__(parent)
         self.cfg = cfg
         self._people = [dict(p) for p in cfg.people]     # edited copy; applied on OK
         self._removed: list[str] = []
 
         self.list = QListWidget()
-        self.list.setMaximumHeight(132)
         self.list.itemDoubleClicked.connect(lambda *_: self.edit())
 
         self.add_btn = QPushButton(tr("person_add"))
         self.edit_btn = QPushButton(tr("person_edit"))
         self.del_btn = QPushButton(tr("person_delete"))
+        self.del_btn.setProperty("role", "danger")
+        for b in (self.add_btn, self.edit_btn, self.del_btn):
+            b.setAutoDefault(False)
         self.add_btn.clicked.connect(self.add)
         self.edit_btn.clicked.connect(self.edit)
         self.del_btn.clicked.connect(self.remove)
 
         btns = QHBoxLayout()
-        btns.addWidget(self.add_btn); btns.addWidget(self.edit_btn); btns.addWidget(self.del_btn); btns.addStretch(1)
-        self.help = QLabel(tr("s_people_help"))
-        self.help.setWordWrap(True)
-        self.help.setStyleSheet("color: palette(mid); font-size: 11px;")
+        btns.setContentsMargins(0, 10, 0, 10)
+        btns.addWidget(self.add_btn)
+        btns.addWidget(self.edit_btn)
+        btns.addStretch(1)
+        btns.addWidget(self.del_btn)
+        card = Card(tr("people"), tr("s_people_help"))
+        card.full(self.list)
+        bar = QWidget()
+        bar.setLayout(btns)
+        card.full(bar)
         lay = QVBoxLayout(self)
-        lay.addWidget(self.list)
-        lay.addLayout(btns)
-        lay.addWidget(self.help)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(card)
         self._reload()
 
     def _label(self, p: dict) -> str:
@@ -449,6 +624,7 @@ class PeopleBox(QGroupBox):
         self.list.clear()
         for p in self._people:
             self.list.addItem(self._label(p))
+        self.list.setFixedHeight(38 * max(1, len(self._people)) + 8)
         self.edit_btn.setEnabled(bool(self._people))
         self.del_btn.setEnabled(len(self._people) > 1)
         from ..config import MAX_PEOPLE
@@ -494,3 +670,60 @@ class PeopleBox(QGroupBox):
             self.cfg.remove(pid)
         if not self.cfg.person(self.cfg.get("active_id", "")) and self.cfg.people:
             self.cfg.set_active(self.cfg.people[0]["id"])
+
+
+class SettingsDialog(QDialog):
+    """People, alerts, appearance and the rest: a list of pages, each a column of cards."""
+
+    def __init__(self, cfg, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(tr("m_settings").rstrip("…"))
+        self.resize(720, 620)
+        self.setMinimumSize(640, 480)
+        style.dress(self, style.colors(cfg))
+        self.people = PeopleBox(cfg, self)
+        self.form = f = SettingsForm(cfg)
+        self.stack = QStackedWidget()
+        nav = QVBoxLayout()
+        nav.setContentsMargins(14, 18, 0, 14)
+        nav.setSpacing(4)
+        self.nav = QButtonGroup(self)
+        self.nav.setExclusive(True)
+        for i, (text, cards) in enumerate((
+                (tr("people"), [self.people]),
+                (tr("s_alerts"), [f.range_card(), f.alerts_card(), f.night_card(), f.data_card()]),
+                (tr("s_appearance"), f.look_cards()),
+                (tr("s_general"), [f.general_card()]))):
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setProperty("role", "nav")
+            b.setAutoDefault(False)
+            b.setMinimumWidth(150)
+            self.nav.addButton(b, i)
+            nav.addWidget(b)
+            self.stack.addWidget(scroll(style.page(*cards)))
+        nav.addStretch(1)
+        self.nav.button(0).setChecked(True)
+        self.nav.idClicked.connect(self.stack.setCurrentIndex)
+        self.bb = buttons()
+        self.bb.accepted.connect(self.accept)
+        self.bb.rejected.connect(self.reject)
+        body = QHBoxLayout()
+        body.setSpacing(0)
+        body.addLayout(nav)
+        body.addWidget(self.stack, 1)
+        foot = QHBoxLayout()
+        foot.setContentsMargins(20, 10, 20, 16)
+        foot.addWidget(self.bb)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(body, 1)
+        lay.addLayout(foot)
+
+    def accept(self) -> None:
+        if not self.form.valid():          # the reason is written under the card
+            self.nav.button(1).setChecked(True)
+            self.stack.setCurrentIndex(1)
+            self.stack.currentWidget().verticalScrollBar().setValue(0)
+            return
+        super().accept()
